@@ -1,35 +1,49 @@
-import csv
+import re
 import pandas as pd
-from collections import defaultdict
-import pydotplus
 
 
 
 #PROCESS START HERE
 dictionary = {}
 def PROCESS(antecedents, consequent, ref):
-    
+
     rcgdata = 0
     gritdata = pd.read_csv('0204Bin.csv')
     rcrdata = 0
     operdata = 0
-    
+
     data = {'OPER': operdata, 'RCG': rcgdata, 'GRIT': gritdata, 'RCR': rcrdata}
     bindata = data[ref]
-    
+    # FIX: OPER/RCG/RCR are placeholders (0) until their files are loaded above
+    if not isinstance(bindata, pd.DataFrame):
+        raise ValueError("No data loaded for '%s'" % ref)
+
+    # FIX: accept a single column name as well as a list
+    if isinstance(consequent, str):
+        consequent = [consequent]
+
     #AND operation on antecedents
-    for i in antecedents: 
+    for i in antecedents:
         bindata = bindata[bindata[i] == 1]
-    
+    bindata = bindata.copy()  # FIX: work on a copy, not a view of the filtered frame
+
     #Setting consequent as the last column
     cons = bindata[consequent[0]].tolist()
     del bindata[consequent[0]]
     bindata[consequent[0]] = cons
-    
+
+    # FIX: blank cells cannot be converted to 0/1
+    if bindata.isnull().values.any():
+        raise ValueError("Data contains missing values")
+
+    # FIX: keep column names in the same order as the row values (consequent last)
+    columns = bindata.columns
+
     bindata = [[int(i) for i in bindata.iloc[j].tolist()] for j in range(len(bindata))]
     dictionary[1] = bindata
-    
-    return  bindata
+
+    # FIX: also return columns; pass these to Entropy_ / Frequency
+    return  bindata, columns
 
 #PROCESS RETURN HERE
 
@@ -92,17 +106,19 @@ def gini(rows):
     return imp
 
 def tpfn(rows):
-    
+
+    # NOTE: tp = rows with consequent 1, fn = rows with consequent 0
     cons = [row[-1] for row in rows]
     tp = sum(cons)
     fn = len(rows)-tp
     return tp, fn
 
 #DECISION TREE FUNCTION END HERE
-  
-#FAST FORWARD START HERE  
+
+#FAST FORWARD START HERE
 def Fast_Forward_(rows, dictionary, nodes, node_number, evaluationFunction=entropy):
-    print(node_number)
+    # NOTE: start with node_number=1 so children 2n / 2n+1 never overwrite the root
+    #print(node_number)
     if len(rows) == 0: return DecisionTree()
     currentScore = evaluationFunction(rows)
     bestGain = 0.0
@@ -110,7 +126,7 @@ def Fast_Forward_(rows, dictionary, nodes, node_number, evaluationFunction=entro
     bestSets = None
     columnCount = len(rows[0]) - 1  # last column is the result/target column
     recoms = []
-    
+
     for col in range(0, columnCount):
         columnValues = [row[col] for row in rows]
 
@@ -127,71 +143,83 @@ def Fast_Forward_(rows, dictionary, nodes, node_number, evaluationFunction=entro
                 bestGain = gain
                 bestAttribute = (col, value)
                 bestSets = (set1, set2)
-          
-                
+
+
     tp, fn = tpfn(rows)
 
-    dcY = {'Impurity': '%0.001f' %currentScore, 'TP' : '%d' % tp, 'FN' : '%d' % node_number}
+    # FIX: 'FN' now holds fn (was node_number); impurity shown to 3 decimals
+    dcY = {'Impurity': '%0.3f' %currentScore, 'TP' : '%d' % tp, 'FN' : '%d' % fn}
     if bestGain > 0:
 
         nn1 = 2*node_number
         nn2 = 2*node_number+1
         dictionary[nn1]=bestSets[0]
         dictionary[nn2]=bestSets[1]
-        
+
         trueBranch = Fast_Forward_(bestSets[0], dictionary, nodes, nn1, evaluationFunction)
         falseBranch = Fast_Forward_(bestSets[1], dictionary, nodes, nn2, evaluationFunction)
         return DecisionTree(col=bestAttribute[0], value=bestAttribute[1],  trueBranch=trueBranch,
                             falseBranch=falseBranch, summary=dcY)
     else:
         return DecisionTree(results=uniqueCounts(rows), summary=dcY)
-      
+
 #FAST FORWARD END FERE
 
 #FREQ, ENTROPY and DIVERSITY START HERE
 def diversity(recommendation, column_thresh, table_thresh):
-    
-    if (table_thresh == 0 or table_thresh >5) and (column_thresh == 0 or column_thresh >= 5):
+
+    # NOTE: a threshold of 0 or >= 5 means no limit at that level
+    # FIX: table check now uses >= 5, same as the column check
+    if (table_thresh == 0 or table_thresh >= 5) and (column_thresh == 0 or column_thresh >= 5):
         return recommendation[:5]
     column = pd.read_csv('0204Raw.csv').columns[1:]
     column_seen = {i: 0 for i in column}
     table = ['OPER', 'RCG', 'GRIT', 'RCR']
     table_seen = {i: 0 for i in table}
-    
+    column_limited = 0 < column_thresh < 5
+    table_limited = 0 < table_thresh < 5
+
     recos = []
     for index in recommendation:
         variable = index[0]
-        for c in column:
-            if re.search(c, variable):
-                if column_seen[c]>column_thresh:
+        # FIX: longest names first, so 'WC' cannot claim 'WC_RATIO_HI'
+        for c in sorted(column, key=len, reverse=True):
+            # FIX: literal match (column names are not regex patterns)
+            if re.search(re.escape(c), variable):
+                # FIX: >= so at most column_thresh picks per column (was thresh + 1)
+                if column_limited and column_seen[c]>=column_thresh:
                     break
                 else:
                     column_seen[c]+=1
                     recos.append(index)
                     #print(variable)
                     break
-        print(len(recos))
-        
+        #print(len(recos))
+
     recos_final = []
     for index in recos:
         variable = index[0]
         for c in table:
-            if re.search(c, variable):
-                if table_seen[c]>table_thresh:
+            if re.search(re.escape(c), variable):
+                # FIX: >= so at most table_thresh picks per table (was thresh + 1)
+                if table_limited and table_seen[c]>=table_thresh:
                     break
                 else:
                     table_seen[c]+=1
                     recos_final.append(index)
-                    print(variable)
+                    #print(variable)
                     break
-        print(len(recos_final))
+        #print(len(recos_final))
         if len(recos_final) == 5:
-            return recos
-        
-                    
+            return recos_final  # FIX: was recos (table filter was ignored)
+
+    return recos_final  # FIX: return even when fewer than 5 pass (was None)
+
+
 
 def Entropy_(rows, dictionary, columns, parameters, evaluationFunction=entropy):
-    
+
+    # NOTE: columns must be in the same order as the rows (use PROCESS output)
     column_diversity, table_diversity, steps = parameters
     currentScore = evaluationFunction(rows)
     bestGain = 0.0
@@ -199,7 +227,7 @@ def Entropy_(rows, dictionary, columns, parameters, evaluationFunction=entropy):
     bestSets = None
     columnCount = len(rows[0]) - 1  # last column is the result/target column
     recoms = []
-    
+
     for col in range(0, columnCount):
         columnValues = [row[col] for row in rows]
 
@@ -213,15 +241,17 @@ def Entropy_(rows, dictionary, columns, parameters, evaluationFunction=entropy):
             gain = currentScore - p*evaluationFunction(set1) - (1-p)*evaluationFunction(set2)
             if gain > bestGain and len(set1)>0 and len(set2)>0:
                 recoms.append((columns[col], col, gain, value, set1, set2))
-                
+
     recoms = sorted(recoms, reverse=True, key = lambda x: x[2])
     recoms = diversity(recoms, column_diversity, table_diversity)
     recoms = [columns[i[1]] for i in recoms[:5]]
-    
+
     return recoms
-    
+
 def Frequency(rows, columns, parameters, dictionary):
-    
+
+    # NOTE: columns must be in the same order as the rows (use PROCESS output)
+    # NOTE: tp = flag 1 & consequent 1, fn = flag 1 & consequent 0 (false positives)
     cols = len(rows[0])-1
     cons = [row[-1] for row in rows]
     recoms = []
@@ -236,7 +266,7 @@ def Frequency(rows, columns, parameters, dictionary):
             elif row[i] == 1 and cons[i] == 0:
                 fn+=1
         recoms.append((columns[col], col, tp, fn))
-    
+
     recoms = sorted(recoms, reverse=True, key = lambda x : x[2])
     return recoms[:5]
 #FREQ, DIVERSITY AND ENTROPY END HERE
@@ -244,7 +274,7 @@ def Frequency(rows, columns, parameters, dictionary):
 data = pd.read_csv('cart11.csv')
 columns = data.columns
 matrix = [[int(i) for i in data.iloc[j].tolist()] for j in range(len(data))]
-dictionary = {0: matrix}
+dictionary = {1: matrix}  # FIX: root is node 1 (was 0, collided with child 2*0)
 params = {'columns': data.columns}
-decisionTree = click(0, params, dictionary)
- 
+# FIX: click() was never defined; build the tree from the root
+decisionTree = Fast_Forward_(matrix, dictionary, [], 1)
